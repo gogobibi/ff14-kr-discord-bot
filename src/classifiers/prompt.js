@@ -1,4 +1,4 @@
-import { CATEGORY_KEYS } from '../constants.js';
+import { CATEGORY_KEYS, OPEN_END_DATE } from '../constants.js';
 
 const SYSTEM_PROMPT = `당신은 FF14(파이널판타지14) 한국 서버의 이벤트 분류기입니다.
 
@@ -35,7 +35,7 @@ export function buildBatchPrompt(events) {
       return `[${i}]
 제목: ${e.title}
 설명: ${desc}
-기간: ${e.start_date ?? '(미상)'} ~ ${e.end_date ?? '(미상)'}`;
+기간: ${e.start_date ?? '(미상)'} ~ ${e.end_date === OPEN_END_DATE ? '(미정)' : (e.end_date ?? '(미상)')}`;
     })
     .join('\n\n');
 

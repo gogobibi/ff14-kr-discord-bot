@@ -8,7 +8,7 @@ import {
   ButtonStyle,
 } from "discord.js";
 
-import { COLORS, CATEGORY_META, BRAND_EMOJI } from "./constants.js";
+import { COLORS, CATEGORY_META, BRAND_EMOJI, OPEN_END_DATE } from "./constants.js";
 
 const ONE_DAY_MS = 86_400_000;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
@@ -27,6 +27,8 @@ function accentColorFor(filter) {
 
 function sortEvents(events, { dir = "asc" } = {}) {
   return [...events].sort((a, b) => {
+    if (a.end_date === OPEN_END_DATE && b.end_date !== OPEN_END_DATE) return 1;
+    if (b.end_date === OPEN_END_DATE && a.end_date !== OPEN_END_DATE) return -1;
     const aw = a.is_welcome ? 1 : 0;
     const bw = b.is_welcome ? 1 : 0;
     if (aw !== bw) return aw - bw;
@@ -37,6 +39,7 @@ function sortEvents(events, { dir = "asc" } = {}) {
 }
 
 export function formatDday(endDateISO) {
+  if (endDateISO === OPEN_END_DATE) return { badge: "종료일 미정", endTag: null };
   const endMs = new Date(endDateISO).getTime();
   const unix = Math.floor(endMs / 1000);
 
@@ -64,7 +67,7 @@ export function formatDday(endDateISO) {
 }
 
 function fmtDate(iso) {
-  return iso?.slice(0, 10) ?? "";
+  return iso === OPEN_END_DATE ? "미정" : (iso?.slice(0, 10) ?? "");
 }
 
 function categoryMeta(event) {
@@ -76,7 +79,7 @@ function eventListContent(event, { past } = {}) {
   const titleLine = event.url
     ? `### [${event.title}](${event.url})`
     : `### ${event.title}`;
-  if (past) {
+  if (past && event.end_date !== OPEN_END_DATE) {
     const endUnix = Math.floor(new Date(event.end_date).getTime() / 1000);
     return (
       `${titleLine}\n` +
@@ -294,6 +297,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     lastUpdatedUnix: now,
   });
 
+  const openEvent = { ...events[0], end_date: OPEN_END_DATE, image_url: null, is_welcome: false };
+  const openList = JSON.stringify(buildEventListContainer({ events: [openEvent], filter: "past" }).toJSON());
+  const openAlert = JSON.stringify(buildAlertContainer({ event: openEvent }).toJSON());
+  const sorted = sortEvents([openEvent, { ...events[1], is_welcome: true }], { dir: "desc" });
+  if (!openList.includes("종료일 미정") || !openList.includes("~ 미정") || openList.includes(OPEN_END_DATE) || openAlert.includes(OPEN_END_DATE) || sorted.at(-1) !== openEvent || formatDday(OPEN_END_DATE).endTag !== null) {
+    throw new Error("UI sentinel test failed");
+  }
+  console.log("UI sentinel test OK");
   console.log(
     `UI builders OK: list=${list.constructor.name}, empty=${empty.constructor.name}, alert=${alert.constructor.name}, past=${past.constructor.name}`,
   );

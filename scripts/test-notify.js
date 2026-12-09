@@ -6,6 +6,7 @@ import {
   getEvent,
   getAllGuildConfigs,
 } from '../src/storage.js';
+import { OPEN_END_DATE } from '../src/constants.js';
 import { buildAlertContainer } from '../src/ui.js';
 
 initDB();
@@ -21,7 +22,7 @@ if (argEventId) {
   }
 } else {
   const all = getAllEvents()
-    .filter((e) => e.end_date)
+    .filter((e) => e.end_date && e.end_date !== OPEN_END_DATE)
     .sort((a, b) => new Date(a.end_date) - new Date(b.end_date));
   if (all.length === 0) {
     console.error('DB에 이벤트 없음. 먼저 스크래핑 필요.');
