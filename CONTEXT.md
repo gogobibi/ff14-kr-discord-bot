@@ -25,6 +25,8 @@ _Avoid_: 타입, 분류명
 **Active Event**:
 `start_date <= today(KST) <= end_date` 조건을 만족하는 **Event**.
 
+종료일이 미정인 **Event**는 `end_date`에 `9999-12-31`을 저장하고 상시 목록에 표시하며 종료 알림에서 제외한다. UI에는 종료일 미정으로 표시한다.
+
 **Ending-Soon Event**:
 `end_date ∈ {today(KST), tomorrow(KST)}` 이고 `notified_1day = 0` 인 **Event**. 종료 임박 알림 대상. `today` 도 포함하는 이유는, 봇/cron 다운 등으로 어제 09:00 알림을 놓친 D-1 케이스를 오늘이라도 catch-up 하기 위함이다.
 

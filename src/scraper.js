@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BASE_URL, EVENT_LIST_URL, ENDED_EVENT_LIST_URL } from './constants.js';
+import { BASE_URL, EVENT_LIST_URL, ENDED_EVENT_LIST_URL, OPEN_END_DATE } from './constants.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
@@ -32,13 +32,13 @@ export async function fetchHtml(url) {
 
 export function toIsoDate(str) {
   if (typeof str !== 'string') return null;
-  const m = str.trim().match(/(\d{2})[-./](\d{2})[-./](\d{2})/);
+  const m = str.trim().match(/(?:^|\D)(\d{4}|\d{2})[-./]\s*(\d{2})[-./]\s*(\d{2})/);
   if (!m) return null;
   const [, yy, mm, dd] = m;
   const monthN = Number(mm);
   const dayN = Number(dd);
   if (monthN < 1 || monthN > 12 || dayN < 1 || dayN > 31) return null;
-  return `20${yy}-${mm}-${dd}`;
+  return `${yy.length === 2 ? `20${yy}` : yy}-${mm}-${dd}`;
 }
 
 function absUrl(href, baseUrl) {
@@ -52,47 +52,32 @@ function absUrl(href, baseUrl) {
   }
 }
 
-function extractBgImage(styleAttr) {
-  if (!styleAttr) return null;
-  const m = styleAttr.match(/background-image\s*:\s*url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
-  return m ? m[1] : null;
-}
-
 export function parseCard($, el, baseUrl) {
   try {
-    const $el = $(el);
-    const $a = $el.is('a') ? $el : $el.find('a').first();
-    const href = $a.attr('href');
-    const absHref = absUrl(href, baseUrl);
+    const $a = $(el).children('a').first();
+    const absHref = absUrl($a.attr('href'), baseUrl);
     if (!absHref) return null;
-
-    const idMatch = absHref.match(/\/view\/(\d+)/) || absHref.match(/idx=(\d+)/);
+    const idMatch = new URL(absHref).pathname.match(/\/news\/event\/view\/(\d+)(?:\/|$)/);
     const id = idMatch ? idMatch[1] : absHref;
-
-    const title = $a.find('.title .txt').first().text().trim() ||
-      $a.find('.title').first().text().trim();
+    const title = $a.find('strong.title').first().text().trim();
     if (!title) return null;
 
-    const dateText = $a.find('.date').first().text().trim();
-    const [startRaw, endRaw] = dateText.split('~').map((s) => s && s.trim());
-    const start_date = toIsoDate(startRaw || '');
-    const end_date = toIsoDate(endRaw || startRaw || '');
-    if (!start_date || !end_date) return null;
-
-    const description = $a.find('.summary').first().text().trim() || '';
-
-    let imageSrc = null;
-    const $img = $a.find('img').first();
-    if ($img.length) {
-      imageSrc = $img.attr('src') || null;
-    }
-    if (!imageSrc) {
-      const style = $a.find('.banner_img').first().attr('style') || '';
-      imageSrc = extractBgImage(style);
-    }
-    const image_url = imageSrc ? absUrl(imageSrc, baseUrl) : null;
-
-    return { id, title, description, start_date, end_date, url: absHref, image_url };
+    const terms = $a.find('.period .term');
+    const selected = terms.filter((_, term) => $(term).find('.lbl').first().text().trim() === '이벤트 기간').first();
+    const $em = (selected.length ? selected : terms.first()).find('em').first();
+    // Split the HTML so each side retains its own time element.
+    const parts = ($em.html() || '').split('~');
+    const parseDate = (part) => {
+      const fragment = cheerio.load(part || '', null, false);
+      return toIsoDate(fragment('time').first().attr('datetime')) || toIsoDate(fragment.text());
+    };
+    const start_date = parseDate(parts[0]);
+    if (!start_date) return null;
+    const end_date = parts.length === 1 ? start_date : (parseDate(parts[1]) || OPEN_END_DATE);
+    const description = $a.find('p.desc').first().text().trim() || '';
+    const image_url = absUrl($a.find('.thumb img').first().attr('src'), baseUrl);
+    const url = idMatch ? `${BASE_URL}/news/event/view/${id}` : absHref;
+    return { id, title, description, start_date, end_date, url, image_url };
   } catch (err) {
     console.warn('[scraper] parseCard error:', err?.message || err);
     return null;
@@ -101,7 +86,7 @@ export function parseCard($, el, baseUrl) {
 
 export function parsePage(html, baseUrl) {
   const $ = cheerio.load(html);
-  const cards = $('ul.banner_list.event > li');
+  const cards = $('ul.list_event > li');
   const results = [];
   cards.each((_, el) => {
     try {
@@ -121,19 +106,22 @@ export async function scrapeEvents({ includeEnded = false } = {}) {
     ? [EVENT_LIST_URL, ENDED_EVENT_LIST_URL]
     : [EVENT_LIST_URL];
   for (const baseUrl of baseUrls) {
-    for (const page of [1, 2, 3]) {
+    for (let page = 1; page <= (baseUrl === EVENT_LIST_URL ? 10 : 3); page++) {
       const url = `${baseUrl}&page=${page}`;
       try {
         const html = await fetchHtml(url);
         const events = parsePage(html, BASE_URL);
+        const cardCount = cheerio.load(html)('ul.list_event > li').length;
         for (const ev of events) {
           if (!seen.has(ev.id)) {
             seen.add(ev.id);
             all.push(ev);
           }
         }
+        if (cardCount < 10) break;
       } catch (err) {
         console.warn(`[scraper] ${baseUrl} page ${page} failed:`, err?.message || err);
+        break;
       }
     }
   }
@@ -186,7 +174,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // S-T2: parseCard (first card, with image)
   if (fixtureHtml) {
     const $ = cheerio.load(fixtureHtml);
-    const firstLi = $('ul.banner_list.event > li').first();
+    const firstLi = $('ul.list_event > li').first();
     const card = parseCard($, firstLi[0], BASE_URL);
     const ok =
       card &&
@@ -200,17 +188,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     record('S-T2 parseCard (first card)', !!ok, card ? JSON.stringify(card) : 'null');
   }
 
-  // S-T3: parseCard with image missing
+  // S-T3: missing image
   if (fixtureHtml) {
     const $ = cheerio.load(fixtureHtml);
-    const items = $('ul.banner_list.event > li').toArray();
-    const parsed = items.map((el) => parseCard($, el, BASE_URL)).filter(Boolean);
-    const noImg = parsed.find((c) => c.image_url === null);
-    record(
-      'S-T3 parseCard image_url=null case exists',
-      !!noImg,
-      noImg ? `id=${noImg.id} title=${noImg.title}` : 'no card without image found'
-    );
+    const first = $('ul.list_event > li').first();
+    first.find('.thumb img').remove();
+    const card = parseCard($, first[0], BASE_URL);
+    record('S-T3 missing image', !!card && card.image_url === null);
   }
 
   // S-T4: parsePage
@@ -238,69 +222,22 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     record('S-T5 fetchHtml retry', threw && elapsed >= 1000, `threw=${threw} elapsed=${elapsed}ms`);
   }
 
-  // S-T7: relative URL absolutization
+  // S-T7: new card structure and date exceptions
   {
-    const synthetic = `
-      <ul class="banner_list event">
-        <li>
-          <a href="/news/event/view/999?category=1">
-            <span class="banner_img_wrap">
-              <span class="banner_img" style="background-image:url('/img/a.png');"></span>
-            </span>
-            <span class="txt_box">
-              <span class="title"><span class="txt">Synthetic</span></span>
-              <span class="date">26-04-01 ~ 26-04-30</span>
-              <span class="summary">syn</span>
-            </span>
-          </a>
-        </li>
-      </ul>`;
-    const events = parsePage(synthetic, BASE_URL);
-    const ev = events[0];
-    const ok =
-      ev &&
-      ev.url === `${BASE_URL}/news/event/view/999?category=1` &&
-      ev.image_url === `${BASE_URL}/img/a.png`;
-    record(
-      'S-T7 relative URL absolutization',
-      !!ok,
-      ev ? `url=${ev.url} image_url=${ev.image_url}` : 'no event parsed'
-    );
+    const card = (href, period, image = '//static.ff14.co.kr/a.png') => `<li><a href="${href}"><div class="thumb"><img src="${image}"></div><strong class="title">Synthetic</strong><p class="desc">syn</p><div class="period">${period}</div></a></li>`;
+    const term = (label, dates) => `<span class="term"><span class="lbl">${label}</span><em>${dates}</em></span>`;
+    const start = '<time datetime="2026-12-04 17:30">wrong</time>';
+    const html = `<ul class="list_event">${card('/news/event/view/999?page=1', term('보상 수령 기간', '26-01-01 ~ 30-01-01') + term('이벤트 기간', `${start} ~ 27. 04. 04 16:00`))}${card('/news/event/view/998', term('이벤트 기간', `${start} ~ V8.0 업데이트 점검 전까지`))}${card('/other?x=1', term('other', '26-04-01'))}</ul>`;
+    const events = parsePage(html, BASE_URL);
+    const ok = events.length === 3 && events[0].start_date === '2026-12-04' && events[0].end_date === '2027-04-04' && events[0].url === `${BASE_URL}/news/event/view/999` && events[0].image_url === 'https://static.ff14.co.kr/a.png' && events[1].end_date === OPEN_END_DATE && events[2].start_date === events[2].end_date && events[2].id === `${BASE_URL}/other?x=1`;
+    record('S-T7 date exceptions and URLs', ok, JSON.stringify(events));
   }
 
-  // S-T8: non-http(s) URL schemes are rejected (javascript:, data:, file:)
+  // S-T8: reject non-http(s) URLs
   {
-    const syntheticHostile = `
-      <ul class="banner_list event">
-        <li>
-          <a href="javascript:alert(1)">
-            <span class="title"><span class="txt">XSS attempt</span></span>
-            <span class="date">26-04-01 ~ 26-04-30</span>
-          </a>
-        </li>
-        <li>
-          <a href="data:text/html,<script>alert(1)</script>">
-            <span class="title"><span class="txt">data scheme</span></span>
-            <span class="date">26-04-01 ~ 26-04-30</span>
-          </a>
-        </li>
-        <li>
-          <a href="/news/event/view/777?category=1">
-            <span class="title"><span class="txt">legit</span></span>
-            <span class="date">26-04-01 ~ 26-04-30</span>
-          </a>
-        </li>
-      </ul>`;
-    const events = parsePage(syntheticHostile, BASE_URL);
-    const ok =
-      events.length === 1 &&
-      events[0].title === 'legit' &&
-      events[0].url.startsWith('https://');
-    record(
-      'S-T8 non-http(s) URL rejected',
-      ok,
-      JSON.stringify(events.map((e) => ({ title: e.title, url: e.url })))
-    );
+    const html = `<ul class="list_event"><li><a href="javascript:alert(1)"><strong class="title">bad</strong><div class="period"><span class="term"><em>26-04-01</em></span></div></a></li><li><a href="/news/event/view/777"><div class="thumb"><img src="javascript:alert(1)"></div><strong class="title">legit</strong><div class="period"><span class="term"><em>26-04-01</em></span></div></a></li></ul>`;
+    const events = parsePage(html, BASE_URL);
+    record('S-T8 non-http(s) URL rejected', events.length === 1 && events[0].image_url === null);
   }
 
   // S-T6: real-network end-to-end (best-effort)
